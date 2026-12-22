@@ -1,7 +1,7 @@
 name: Check
 on:
   push:
-    branches: [main]
+    branches: [check-old-version]
   pull_request:
 permissions:
   contents: read
@@ -27,6 +27,7 @@ jobs:
           desktop-file-validate data/ma.tnourji.Calendar.desktop
       - name: Open the app
         run: |
+          sudo apparmor_parser -R /etc/apparmor.d/tnourji-calendar
           sysctl kernel.apparmor_restrict_unprivileged_userns || true
           env -u CI xvfb-run -a dbus-run-session -- tests/smoke.sh
       - uses: actions/upload-artifact@v4

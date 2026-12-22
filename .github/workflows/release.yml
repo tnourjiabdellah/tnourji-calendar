@@ -1,0 +1,23 @@
+name: Add installer to release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test "$TAG" = "v$(sed -n 's/^VERSION=//p' build-deb.sh)"
+      - run: ./build-deb.sh
+      - name: Attach the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cp dist/*_all.deb dist/tnourji-calendar.deb
+          gh release upload "$TAG" dist/*.deb --clobber

@@ -1,0 +1,16 @@
+name: A note was read wrongly
+description: The date, time or place was not what you meant
+labels: [notes]
+body:
+  - type: input
+    id: note
+    attributes: {label: What you wrote, placeholder: "next tursay at 2 pm meeting"}
+    validations: {required: true}
+  - type: input
+    id: got
+    attributes: {label: What the app understood}
+    validations: {required: true}
+  - type: input
+    id: want
+    attributes: {label: What you meant, including the date you wrote it}
+    validations: {required: true}

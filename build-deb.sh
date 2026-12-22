@@ -15,7 +15,7 @@ install -Dm644 -t "$S/metainfo" data/ma.tnourji.Calendar.metainfo.xml
 install -Dm644 -t "$S/icons/hicolor/scalable/apps" data/ma.tnourji.Calendar.svg
 install -d "$S/man/man1" "$DOC" "$ROOT/DEBIAN" dist
 gzip -9nc data/tnourji-calendar.1 > "$S/man/man1/tnourji-calendar.1.gz"
-printf 'tnourji-calendar (%s) noble; urgency=medium\n\n  * Fix the app not opening on Ubuntu 24.04: add the AppArmor profile WebKit needs.\n\n -- %s  Tue, 22 Dec 2026 13:20:00 +0000\n' "$VERSION" "$MAINT" | gzip -9nc > "$DOC/changelog.gz"
+printf 'tnourji-calendar (%s) noble; urgency=medium\n\n  * See CHANGELOG.md in the project repository.\n\n -- %s  Tue, 22 Dec 2026 13:20:00 +0000\n' "$VERSION" "$MAINT" | gzip -9nc > "$DOC/changelog.gz"
 {
   printf 'Tnourji Calendar\n================\n\n'; cat LICENSE
   printf '\nFont: Newsreader\n================\n\n'; cat src/fonts/OFL-Newsreader.txt

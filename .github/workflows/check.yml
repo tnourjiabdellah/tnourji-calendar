@@ -1,0 +1,35 @@
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test how notes are read
+        run: node --test tests/parser.test.js
+      - name: Check that version numbers match
+        run: |
+          v=$(sed -n 's/^VERSION=//p' build-deb.sh)
+          grep -q "version=\"$v\"" src/tnourji-calendar
+          grep -q "release version=\"$v\"" data/ma.tnourji.Calendar.metainfo.xml
+          grep -q "^## $v" CHANGELOG.md
+      - name: Build the package
+        run: ./build-deb.sh
+      - name: Install it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./dist/*.deb xvfb xauth desktop-file-utils
+          desktop-file-validate data/ma.tnourji.Calendar.desktop
+      - name: Open the app
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          env -u CI xvfb-run -a dbus-run-session -- tests/smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb

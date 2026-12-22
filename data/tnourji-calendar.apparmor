@@ -1,0 +1,12 @@
+# Ubuntu 24.04 and newer only let named programs create user namespaces.
+# WebKit needs them for its own security sandbox, so this gives the app a name,
+# in the same way Ubuntu does for Epiphany, Evolution and Geary.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile tnourji-calendar /usr/bin/tnourji-calendar flags=(unconfined) {
+  userns,
+
+  include if exists <local/tnourji-calendar>
+}

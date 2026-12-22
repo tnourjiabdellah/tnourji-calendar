@@ -235,11 +235,119 @@ class Calendars:
         return {}
 
 
+class Reminders:
+    """Two daily notifications, run by the user's own systemd timers."""
+
+    DEFAULTS = {"morning": {"on": True, "time": "07:00"}, "evening": {"on": True, "time": "21:00"}}
+    UNITS = os.path.join(GLib.get_user_config_dir(), "systemd", "user")
+
+    def __init__(self, calendars):
+        self.cal = calendars
+
+    def get(self):
+        saved = self.cal.settings.read().get("reminders") or {}
+        return {k: {**v, **saved.get(k, {})} for k, v in self.DEFAULTS.items()}
+
+    def first_run(self):
+        if "reminders" not in self.cal.settings.read():
+            self.set(self.DEFAULTS)
+
+    def set(self, wanted):
+        clean = {}
+        for kind in self.DEFAULTS:
+            at = datetime.strptime(wanted[kind]["time"], "%H:%M").strftime("%H:%M")
+            clean[kind] = {"on": bool(wanted[kind]["on"]), "time": at}
+        os.makedirs(self.UNITS, exist_ok=True)
+        for kind, r in clean.items():
+            name = os.path.join(self.UNITS, "tnourji-calendar-" + kind)
+            with open(name + ".service", "w", encoding="utf-8") as f:
+                f.write("[Unit]\nDescription=Tnourji Calendar %s reminder\nConditionPathExists=/usr/bin/tnourji-calendar\n\n"
+                        "[Service]\nType=oneshot\nExecStart=/usr/bin/tnourji-calendar --notify %s\n" % (kind, kind))
+            with open(name + ".timer", "w", encoding="utf-8") as f:
+                f.write("[Unit]\nDescription=Tnourji Calendar %s reminder\n\n[Timer]\nOnCalendar=*-*-* %s:00\n"
+                        "AccuracySec=30s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n" % (kind, r["time"]))
+        self.systemctl("daemon-reload")
+        for kind, r in clean.items():
+            timer = "tnourji-calendar-%s.timer" % kind
+            self.systemctl("disable", "--now", timer)
+            if r["on"]:
+                self.systemctl("enable", "--now", timer)
+        self.cal.settings.write({**self.cal.settings.read(), "reminders": clean})
+        return clean
+
+    @staticmethod
+    def systemctl(*args):
+        try:
+            done = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise HostError("reminders", str(e)) from e
+        if done.returncode:
+            raise HostError("reminders", done.stderr.strip())
+
+    def plan(self, kind):
+        """The notification's title and text for today (morning) or tomorrow (evening)."""
+        now = datetime.now().astimezone()
+        day = now.date() + timedelta(days=1 if kind == "evening" else 0)
+        zone = str(ECal.util_get_system_timezone_location() or "UTC")
+        span = {"timeZone": zone, "startTime": day.isoformat() + "T00:00:00",
+                "endTime": (day + timedelta(days=1)).isoformat() + "T00:00:00"}
+        timed, whole, failed, seen = [], [], [], set()
+        for s in self.cal.sources():
+            try:
+                events = self.cal.list_events({**span, "calendarId": s.get_uid()})["events"]
+            except (GLib.Error, HostError):
+                failed.append(s.get_display_name())
+                continue
+            for e in events:
+                title = e["summary"].strip() or "Busy"
+                key = (title, e["start"].get("dateTime") or e["start"]["date"])
+                if e["status"] == "cancelled" or key in seen:
+                    continue
+                seen.add(key)
+                if "date" in e["start"]:
+                    whole.append(title)
+                    continue
+                a, b = (datetime.fromisoformat(e[k]["dateTime"].replace("Z", "+00:00")).astimezone(ZoneInfo(zone)) for k in ("start", "end"))
+                if kind == "evening" or b > now:
+                    place = " ".join(e["location"].split())
+                    timed.append((a, "%s to %s  %s%s" % (a.strftime("%H:%M"), b.strftime("%H:%M"), title,
+                                  ", " + place if place and "://" not in place else "")))
+        timed.sort()
+        name = "Tomorrow" if kind == "evening" else "Today"
+        count = "%d event%s" % (len(timed), "" if len(timed) == 1 else "s") if timed else "nothing planned"
+        lines = [t for _a, t in timed[:7]]
+        if len(timed) > 7:
+            lines.append("and %d more" % (len(timed) - 7))
+        if whole:
+            lines.append("All day: " + ", ".join(whole[:4]))
+        if failed:
+            lines.append("Could not read: " + ", ".join(failed))
+        return "%s: %s" % (name, count), "\n".join(lines) or "Enjoy the free time."
+
+    def notify(self, kind, forced=False):
+        # A timer missed while the computer was off runs at the next start; skip it if it is out of date.
+        hour = datetime.now().hour
+        if not forced and ((kind == "evening" and hour < 12) or (kind == "morning" and hour >= 18)):
+            return {}
+        title, body = self.plan(kind)
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        note = {"title": GLib.Variant("s", title), "body": GLib.Variant("s", body), "priority": GLib.Variant("s", "high")}
+        try:
+            bus.call_sync("org.gtk.Notifications", "/org/gtk/Notifications", "org.gtk.Notifications", "AddNotification",
+                          GLib.Variant("(ssa{sv})", (APP_ID, kind, note)), None, Gio.DBusCallFlags.NONE, 10000, None)
+        except GLib.Error:  # desktops other than GNOME
+            bus.call_sync("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+                          GLib.Variant("(susssasa{sv}i)", ("Tnourji Calendar", 0, APP_ID, title, GLib.markup_escape_text(body), [], {}, 0)),
+                          None, Gio.DBusCallFlags.NONE, 10000, None)
+        return {}
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Tnourji Calendar", default_width=1120, default_height=860)
         self.set_size_request(380, 500)
         self.cal, self.notes, self.lock = Calendars(), Store("notes.json"), threading.Lock()
+        self.reminders = Reminders(self.cal)
         ucm = WebKit.UserContentManager()
         ucm.register_script_message_handler_with_reply("host", None)
         ucm.connect("script-message-with-reply-received::host", self.on_message)
@@ -304,6 +412,13 @@ class Window(Adw.ApplicationWindow):
         if cmd == "note_delete":
             self.notes.write({k: v for k, v in self.notes.read().items() if k != args["id"]})
             return {}
+        if cmd == "reminders":
+            self.reminders.first_run()
+            return self.reminders.get()
+        if cmd == "reminders_set":
+            return self.reminders.set(args)
+        if cmd == "reminders_test":
+            return self.reminders.notify(args["kind"], forced=True)
         if cmd == "accounts":
             GLib.idle_add(lambda: open_accounts() and False)
             return {}
@@ -333,12 +448,15 @@ class App(Adw.Application):
 
     def about(self, *_a):
         Adw.AboutWindow(transient_for=self.get_active_window(), application_name="Tnourji Calendar",
-                        application_icon=APP_ID, developer_name="Abdellah Tnourji", version="1.0.1", website="https://github.com/tnourjiabdellah/tnourji-calendar",
+                        application_icon=APP_ID, developer_name="Abdellah Tnourji", version="1.1.0", website="https://github.com/tnourjiabdellah/tnourji-calendar",
                         license_type=Gtk.License.MIT_X11,
                         copyright="© 2026 Abdellah Tnourji",
                         comments="Write a note in plain words and it goes to your calendar.").present()
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--notify" and sys.argv[2] in Reminders.DEFAULTS:
+        Reminders(Calendars()).notify(sys.argv[2])
+        sys.exit(0)
     GLib.set_prgname(APP_ID)
     sys.exit(App().run(sys.argv))

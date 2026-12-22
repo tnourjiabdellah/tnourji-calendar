@@ -2,7 +2,7 @@
 # Builds dist/tnourji-calendar_VERSION_all.deb
 set -eu
 cd "$(dirname "$0")"
-VERSION=1.0.1
+VERSION=1.1.0
 MAINT="Abdellah Tnourji <62544253+tnourjiabdellah@users.noreply.github.com>"
 ROOT=$(mktemp -d); trap 'rm -rf "$ROOT"' EXIT
 chmod 755 "$ROOT"
@@ -15,7 +15,7 @@ install -Dm644 -t "$S/metainfo" data/ma.tnourji.Calendar.metainfo.xml
 install -Dm644 -t "$S/icons/hicolor/scalable/apps" data/ma.tnourji.Calendar.svg
 install -d "$S/man/man1" "$DOC" "$ROOT/DEBIAN" dist
 gzip -9nc data/tnourji-calendar.1 > "$S/man/man1/tnourji-calendar.1.gz"
-printf 'tnourji-calendar (%s) noble; urgency=medium\n\n  * Public release.\n\n -- %s  Tue, 22 Dec 2026 13:20:00 +0000\n' "$VERSION" "$MAINT" | gzip -9nc > "$DOC/changelog.gz"
+printf 'tnourji-calendar (%s) noble; urgency=medium\n\n  * Daily reminders: today in the morning, tomorrow in the evening.\n\n -- %s  Tue, 22 Dec 2026 13:20:00 +0000\n' "$VERSION" "$MAINT" | gzip -9nc > "$DOC/changelog.gz"
 {
   printf 'Tnourji Calendar\n================\n\n'; cat LICENSE
   printf '\nFont: Newsreader\n================\n\n'; cat src/fonts/OFL-Newsreader.txt
@@ -27,7 +27,7 @@ Version: $VERSION
 Architecture: all
 Maintainer: $MAINT
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.4), gir1.2-webkit-6.0, gir1.2-javascriptcoregtk-6.0, gir1.2-ecal-2.0, gir1.2-edataserver-1.2, evolution-data-server
+Depends: systemd, python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.4), gir1.2-webkit-6.0, gir1.2-javascriptcoregtk-6.0, gir1.2-ecal-2.0, gir1.2-edataserver-1.2, evolution-data-server
 Recommends: gnome-control-center, gnome-online-accounts, gnome-calendar
 Section: gnome
 Priority: optional

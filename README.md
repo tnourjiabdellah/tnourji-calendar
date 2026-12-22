@@ -8,6 +8,7 @@ Write a meeting the way you would say it, and it goes to your calendar. A deskto
 - **Always asks first:** you see the date, time and place it understood before anything is saved
 - **Next meeting** with a countdown and a Join button for Zoom, Teams and Google Meet
 - **All your calendars** together for the next 14 days
+- **Daily reminders:** a notification every morning with today's plan, and every evening with tomorrow's
 - **Private:** no server, no tracking and no AI service. Notes are read on your computer and saved through the calendar accounts you set up in Ubuntu
 
 ## Install
@@ -15,10 +16,10 @@ Write a meeting the way you would say it, and it goes to your calendar. A deskto
 You need Ubuntu 24.04 or newer with the standard GNOME desktop.
 
 1. Download the `.deb` file from the [latest release](https://github.com/tnourjiabdellah/tnourji-calendar/releases/latest).
-2. In the folder where you saved it, run:
+2. In the folder where you saved it, run this, with the version you downloaded in place of `VERSION`:
 
    ```sh
-   sudo apt install ./tnourji-calendar_1.0.1_all.deb
+   sudo apt install ./tnourji-calendar_VERSION_all.deb
    ```
 
 3. Open **Tnourji Calendar** from your apps.
@@ -53,6 +54,12 @@ Good to know:
 - Each event gets a reminder 30 minutes before.
 - Use **Change** and **Remove** on a note to update or delete its event.
 - The **CERN** and **UM6P** buttons add that name in front of the title and colour the note. A calendar with either name in its title gets the same colour. To use your own labels, edit them in `src/index.html`.
+
+## Daily reminders
+
+These are on from the first time you open the app: 07:00 for today, 21:00 for tomorrow. Change the times or switch them off under **Daily reminders**. The app does not need to be open, but the computer must be on and you must be signed in. If it was asleep at that time, the reminder comes when it wakes, unless it is too late to be useful.
+
+Before removing the app, switch both reminders off to clear their timers.
 
 ## Run or build from source
 

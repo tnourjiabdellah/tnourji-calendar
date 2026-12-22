@@ -77,6 +77,10 @@ header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:s
 <style>
 .sec{padding-block:44px 0}.sec:last-of-type{padding-bottom:64px}.sec>.row:first-child{justify-content:space-between;margin-bottom:18px}
 #pick select{font:inherit;color:inherit;background:var(--sheet);border:1px solid var(--field);border-radius:99px;min-height:44px;padding:6px 14px;max-width:100%}
+#rem .rm{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px 16px;align-items:center;border-top:1px solid var(--line);padding:14px 0}#rem label{display:flex;gap:14px;align-items:center;min-height:44px;cursor:pointer}#rem small{display:block;font-size:14px;color:var(--mute)}#rem strong{font-weight:600}
+#rem input[type=checkbox]{appearance:none;flex:none;width:46px;height:27px;border-radius:99px;background:var(--field);position:relative;margin:0;cursor:pointer;transition:background .2s}#rem input[type=checkbox]::after{content:'';position:absolute;inset:3px auto 3px 3px;width:21px;border-radius:50%;background:#fff;transition:transform .2s}#rem input:checked{background:#a83258}#rem input:checked::after{transform:translateX(19px)}
+#rem input[type=time]{min-height:44px;border:1px solid var(--field);border-radius:8px;padding:6px 10px;background:transparent}#rmsg{min-height:24px}
+@media(max-width:560px){#rem .rm{grid-template-columns:1fr auto}#rem label{grid-column:1/-1}}
 #warn{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:18px}
 #strip{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:6px;margin-bottom:30px}
 #strip button{flex-direction:column;gap:2px;min-height:84px;padding:8px 2px;border-radius:12px;background:none;border:1px solid var(--line);font-weight:500;font-size:14px;justify-content:flex-start}
@@ -97,6 +101,10 @@ header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:s
 <main class="in">
 <section class="sec"><div class="row"><h2>The next 14 days</h2><button class="quiet" id="ref">Refresh</button></div><div id="strip"></div><p id="agm">Loading your calendars…</p><div id="ag"></div></section>
 <section class="sec"><div class="row"><h2>My notes</h2><label class="row" id="pick">Save new notes in <select id="target"></select></label></div><p id="warn" hidden><span id="warnt"></span> <button class="go" id="acc" type="button">Connect an account</button></p><p id="none">Notes you add stay here, so you can change or remove them later.</p><div id="wall"></div></section>
+<section class="sec" id="rem"><div class="row"><h2>Daily reminders</h2></div>
+<div class="rm"><label><input type="checkbox" id="r-morning"> <span><strong>Every morning</strong><small>What I have planned today</small></span></label><input type="time" id="t-morning" aria-label="Morning reminder time" required><button type="button" class="quiet" data-k="morning">Show now</button></div>
+<div class="rm"><label><input type="checkbox" id="r-evening"> <span><strong>Every evening</strong><small>What I have planned tomorrow</small></span></label><input type="time" id="t-evening" aria-label="Evening reminder time" required><button type="button" class="quiet" data-k="evening">Show now</button></div>
+<p id="rmsg" role="status" aria-live="polite"></p></section>
 </main>
 <script>
 /*PARSER*/
@@ -292,6 +300,11 @@ function targets(p){const s=JSON.stringify(p);if(s===seen)return;seen=s;const w=
   $('warn').hidden=!!t?.online;$('warnt').textContent=t?'Notes are saved on this PC only. Connect your Google account to see them on your phone.':'No calendar to save in yet. Connect your Google account.'}
 $('target').onchange=async()=>{await host('set_target',{id:$('target').value}).catch(()=>{});seen='';agenda()};
 $('acc').onclick=()=>host('accounts');
+{const K=['morning','evening'],put=r=>K.forEach(k=>{$('r-'+k).checked=r[k].on;$('t-'+k).value=r[k].time}),bad=()=>{$('rmsg').textContent='Reminders couldn’t be set on this computer.'};
+let last=null;host('reminders').then(r=>{put(last=r)},bad);
+$('rem').onchange=async()=>{if(K.some(k=>!$('t-'+k).value)){if(last)put(last);return}
+  try{put(last=await host('reminders_set',Object.fromEntries(K.map(k=>[k,{on:$('r-'+k).checked,time:$('t-'+k).value}]))));$('rmsg').textContent=K.map(k=>last[k].on?`${k==='morning'?'Morning':'Evening'} reminder at ${last[k].time}`:'').filter(Boolean).join(', ')||'Daily reminders are off'}catch{if(last)put(last);bad()}};
+$('rem').onclick=e=>{const k=e.target.dataset.k;if(k)host('reminders_test',{kind:k}).then(()=>{$('rmsg').textContent='Sent. Look at the top of your screen.'},()=>{$('rmsg').textContent='The notification couldn’t be shown.'})}}
 const joinIn=t=>((t||'').replace(/&amp;/g,'&').match(/https:\/\/(?:[\w-]+\.)*(?:zoom\.us|teams\.microsoft\.com|meet\.google\.com)\/[^\s<>"]+/)||[''])[0];
 async function agenda(){
   const me=++turn;$('ref').disabled=true;

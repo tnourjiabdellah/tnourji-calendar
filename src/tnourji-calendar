@@ -1,0 +1,344 @@
+#!/usr/bin/python3
+# Tnourji Calendar - Copyright (c) 2026 Abdellah Tnourji - MIT License
+"""Desktop window for the calendar page, backed by Ubuntu's own calendar accounts."""
+import json
+import os
+import subprocess
+import sys
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("WebKit", "6.0")
+gi.require_version("EDataServer", "1.2")
+gi.require_version("ECal", "2.0")
+gi.require_version("ICalGLib", "3.0")
+gi.require_version("JavaScriptCore", "6.0")
+from gi.repository import Adw, ECal, EDataServer, Gio, GLib, Gtk, ICalGLib, JavaScriptCore, WebKit  # noqa: E402
+
+APP_ID = "ma.tnourji.Calendar"
+SHARE = os.environ.get("TNOURJI_SHARE", "/usr/share/tnourji-calendar")
+PAGE = GLib.filename_to_uri(os.path.join(SHARE, "index.html"), None)
+DATA = os.path.join(GLib.get_user_data_dir(), "tnourji-calendar")
+SKIP_BACKENDS = {"contacts", "birthdays", "weather"}
+
+
+class HostError(Exception):
+    def __init__(self, code, message=""):
+        super().__init__(message or code)
+        self.code = code
+
+
+class Store:
+    """Small JSON file, replaced atomically."""
+
+    def __init__(self, name):
+        self.path = os.path.join(DATA, name)
+
+    def read(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+        except ValueError:
+            os.replace(self.path, self.path + ".damaged")
+            return {}
+
+    def write(self, value):
+        os.makedirs(DATA, mode=0o700, exist_ok=True)
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+
+class Calendars:
+    """Reads and writes through Evolution Data Server, the service behind GNOME Calendar."""
+
+    def __init__(self):
+        self.registry = None
+        self.clients = {}
+        self.settings = Store("settings.json")
+
+    def reg(self):
+        if self.registry is None:
+            self.registry = EDataServer.SourceRegistry.new_sync(None)
+        return self.registry
+
+    def sources(self):
+        out = []
+        for s in self.reg().list_sources(EDataServer.SOURCE_EXTENSION_CALENDAR):
+            ext = s.get_extension(EDataServer.SOURCE_EXTENSION_CALENDAR)
+            if self.reg().check_enabled(s) and ext.get_backend_name() not in SKIP_BACKENDS:
+                out.append(s)
+        return out
+
+    def account(self, s):
+        """The e-mail address of the online account a calendar belongs to, or ''."""
+        parent = s.get_parent()
+        p = self.reg().ref_source(parent) if parent else None
+        if p and p.has_extension(EDataServer.SOURCE_EXTENSION_COLLECTION):
+            return p.get_extension(EDataServer.SOURCE_EXTENSION_COLLECTION).get_identity() or p.get_display_name() or ""
+        return ""
+
+    def client(self, uid):
+        if uid not in self.clients:
+            s = self.reg().ref_source(uid)
+            if s is None:
+                raise HostError("gone", "This calendar is no longer on this computer.")
+            self.clients[uid] = ECal.Client.connect_sync(s, ECal.ClientSourceType.EVENTS, 10, None)
+        return self.clients[uid]
+
+    def writable(self, uid):
+        try:
+            return not self.client(uid).is_readonly()
+        except GLib.Error:
+            return False
+
+    def list_calendars(self, _args):
+        out = []
+        for s in self.sources():
+            uid = s.get_uid()
+            out.append({"id": uid, "summary": s.get_display_name(), "account": self.account(s),
+                        "online": bool(self.account(s)), "writable": self.writable(uid)})
+        return {"calendars": out, "target": self.target(out)}
+
+    def target(self, cals):
+        can = [c for c in cals if c["writable"]]
+        saved = self.settings.read().get("target")
+        if any(c["id"] == saved for c in can):
+            return saved
+        for test in (lambda c: c["online"] and c["summary"].lower() == c["account"].lower(),
+                     lambda c: c["account"].endswith("@gmail.com"),
+                     lambda c: c["online"]):
+            hit = next((c for c in can if test(c)), None)
+            if hit:
+                return hit["id"]
+        d = self.reg().ref_default_calendar()
+        if d and any(c["id"] == d.get_uid() for c in can):
+            return d.get_uid()
+        return can[0]["id"] if can else ""
+
+    def set_target(self, args):
+        self.settings.write({**self.settings.read(), "target": args["id"]})
+        return {}
+
+    def sync(self, _args):
+        """Ask online calendars to fetch changes now."""
+        for s in self.sources():
+            try:
+                c = self.client(s.get_uid())
+                if c.check_refresh_supported():
+                    c.refresh_sync(None)
+            except GLib.Error:
+                pass
+        return {}
+
+    @staticmethod
+    def when(t):
+        if t.is_date():
+            return {"date": "%04d-%02d-%02d" % t.get_date()}
+        zone = t.get_timezone() or ECal.util_get_system_timezone()
+        stamp = t.as_timet_with_zone(zone)
+        return {"dateTime": datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def list_events(self, args):
+        tz = ZoneInfo(args["timeZone"])
+        lo, hi = (int(datetime.fromisoformat(args[k]).replace(tzinfo=tz).timestamp()) for k in ("startTime", "endTime"))
+        client, cal, events = self.client(args["calendarId"]), args["calendarId"], []
+        failed = []
+        client.set_default_timezone(ECal.util_get_system_timezone() or ICalGLib.Timezone.get_utc_timezone())
+
+        def each(*found):
+            try:
+                return one(*found)
+            except Exception as e:  # an exception can't cross the C callback
+                failed.append(e)
+                return False
+
+        def one(comp, start, end, *_rest):
+            prop = comp.get_first_property(ICalGLib.PropertyKind.STATUS_PROPERTY)
+            events.append({
+                "id": cal + "|" + (comp.get_uid() or ""),
+                "summary": comp.get_summary() or "", "location": comp.get_location() or "",
+                "description": comp.get_description() or "",
+                "status": "cancelled" if prop and prop.get_value_as_string() == "CANCELLED" else "confirmed",
+                "start": self.when(start), "end": self.when(end)})
+            return True
+
+        client.generate_instances_sync(lo, hi, None, each)
+        if failed:
+            raise failed[0]
+        return {"events": events}
+
+    @staticmethod
+    def text(kind, value):
+        value = "".join(ch for ch in value if ch == "\n" or ch >= " ")
+        return getattr(ICalGLib.Property, "new_" + kind)(value)
+
+    def fill(self, comp, args):
+        """Put the note's fields in an event; times are stored as exact UTC moments."""
+        P = ICalGLib.PropertyKind
+        for kind in (P.SUMMARY_PROPERTY, P.LOCATION_PROPERTY, P.DESCRIPTION_PROPERTY,
+                     P.DTSTART_PROPERTY, P.DTEND_PROPERTY, P.DURATION_PROPERTY):
+            while (old := comp.get_first_property(kind)) is not None:
+                comp.remove_property(old)
+        tz = ZoneInfo(args["timeZone"])
+
+        def utc(key):
+            at = datetime.fromisoformat(args[key]).replace(tzinfo=tz).astimezone(timezone.utc)
+            return at, ICalGLib.Time.new_from_string(at.strftime("%Y%m%dT%H%M%SZ"))
+
+        at, start = utc("startTime")
+        comp.add_property(ICalGLib.Property.new_dtstart(start))
+        comp.add_property(ICalGLib.Property.new_dtend(utc("endTime")[1]))
+        comp.add_property(self.text("summary", args["summary"]))
+        for key in ("location", "description"):
+            if args.get(key):
+                comp.add_property(self.text(key, args[key]))
+        return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def create_event(self, args):
+        cal = self.list_calendars({})["target"]
+        if not cal:
+            raise HostError("no_calendar")
+        comp = ICalGLib.Component.new_from_string(
+            "BEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:%s\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\n"
+            "TRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+            % (uuid.uuid4(), datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")))
+        start = self.fill(comp, args)
+        _ok, uid = self.client(cal).create_object_sync(comp, ECal.OperationFlags.NONE, None)
+        return {"id": cal + "|" + (uid or comp.get_uid()), "start": {"dateTime": start}}
+
+    def update_event(self, args):
+        cal, uid = args["eventId"].split("|", 1)
+        client = self.client(cal)
+        _ok, comp = client.get_object_sync(uid, None, None)
+        start = self.fill(comp, args)
+        client.modify_object_sync(comp, ECal.ObjModType.ALL, ECal.OperationFlags.NONE, None)
+        return {"id": args["eventId"], "start": {"dateTime": start}}
+
+    def delete_event(self, args):
+        cal, uid = args["eventId"].split("|", 1)
+        try:
+            self.client(cal).remove_object_sync(uid, None, ECal.ObjModType.ALL, ECal.OperationFlags.NONE, None)
+        except GLib.Error as e:
+            if not e.matches(ECal.Client.error_quark(), ECal.ClientError.OBJECT_NOT_FOUND):
+                raise
+        return {}
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Tnourji Calendar", default_width=1120, default_height=860)
+        self.set_size_request(380, 500)
+        self.cal, self.notes, self.lock = Calendars(), Store("notes.json"), threading.Lock()
+        ucm = WebKit.UserContentManager()
+        ucm.register_script_message_handler_with_reply("host", None)
+        ucm.connect("script-message-with-reply-received::host", self.on_message)
+        self.web = WebKit.WebView(user_content_manager=ucm, vexpand=True)
+        self.web.connect("decide-policy", self.on_policy)
+        self.web.connect("context-menu", lambda _w, _m, hit: not hit.context_is_editable())
+        self.web.connect("web-process-terminated", lambda *_a: self.web.load_uri(PAGE))
+        bar = Adw.HeaderBar()
+        menu = Gio.Menu()
+        menu.append("Calendar accounts", "app.accounts")
+        menu.append("About Tnourji Calendar", "app.about")
+        bar.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu"))
+        view = Adw.ToolbarView(content=self.web)
+        view.add_top_bar(bar)
+        self.set_content(view)
+        self.web.load_uri(PAGE)
+
+    def on_policy(self, _web, decision, kind):
+        """Keep our own page inside; send every other link to the default browser."""
+        if kind == WebKit.PolicyDecisionType.RESPONSE:
+            return False
+        action = decision.get_navigation_action()
+        uri = action.get_request().get_uri()
+        if kind == WebKit.PolicyDecisionType.NAVIGATION_ACTION and uri.split("#")[0] == PAGE:
+            return False
+        decision.ignore()
+        if uri.startswith(("https://", "http://")) and action.is_user_gesture():
+            Gtk.UriLauncher.new(uri).launch(self, None, None)
+        return True
+
+    def on_message(self, _ucm, value, reply):
+        try:
+            msg = json.loads(value.to_string())
+        except ValueError:
+            return False
+        ctx = value.get_context()
+
+        def answer(out):
+            reply.return_value(JavaScriptCore.Value.new_string(ctx, json.dumps(out)))
+            return False
+
+        def work():
+            try:
+                with self.lock:
+                    out = {"ok": self.handle(msg.get("cmd"), msg.get("args") or {})}
+            except HostError as e:
+                out = {"error": {"code": e.code, "message": str(e)}}
+            except Exception as e:  # shown in the page as a failed action
+                print("tnourji-calendar:", msg.get("cmd"), repr(e), file=sys.stderr)
+                out = {"error": {"code": "host_error", "message": str(e)}}
+            GLib.idle_add(answer, out)
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def handle(self, cmd, args):
+        if cmd == "notes":
+            return self.notes.read()
+        if cmd == "note_set":
+            self.notes.write({**self.notes.read(), args["id"]: args["note"]})
+            return {}
+        if cmd == "note_delete":
+            self.notes.write({k: v for k, v in self.notes.read().items() if k != args["id"]})
+            return {}
+        if cmd == "accounts":
+            GLib.idle_add(lambda: open_accounts() and False)
+            return {}
+        if cmd in ("list_calendars", "list_events", "create_event", "update_event", "delete_event", "set_target", "sync"):
+            return getattr(self.cal, cmd)(args)
+        raise HostError("unknown")
+
+
+def open_accounts():
+    try:
+        subprocess.Popen(["gnome-control-center", "online-accounts"], start_new_session=True)
+    except OSError as e:
+        print("tnourji-calendar:", e, file=sys.stderr)
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        for name, run in (("accounts", lambda *_a: open_accounts()), ("about", self.about), ("quit", lambda *_a: self.quit())):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", run)
+            self.add_action(action)
+        self.set_accels_for_action("app.quit", ["<Control>q"])
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+    def about(self, *_a):
+        Adw.AboutWindow(transient_for=self.get_active_window(), application_name="Tnourji Calendar",
+                        application_icon=APP_ID, developer_name="Abdellah Tnourji", version="1.0.1", website="https://github.com/tnourjiabdellah/tnourji-calendar",
+                        license_type=Gtk.License.MIT_X11,
+                        copyright="© 2026 Abdellah Tnourji",
+                        comments="Write a note in plain words and it goes to your calendar.").present()
+
+
+if __name__ == "__main__":
+    GLib.set_prgname(APP_ID)
+    sys.exit(App().run(sys.argv))

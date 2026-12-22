@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tnourji Calendar
+Comment=Write a note and it goes to your calendar
+Comment[fr]=Écrivez une note, elle va dans votre agenda
+Exec=tnourji-calendar
+Icon=ma.tnourji.Calendar
+Terminal=false
+Categories=Office;Calendar;
+Keywords=calendar;meeting;notes;agenda;Abdellah;
+StartupNotify=true
+StartupWMClass=ma.tnourji.Calendar
